@@ -42,7 +42,7 @@ $nf = Join-Path $env:TEMP "dp-notes-$Version.md"
 gh release create "v$Version" $exe --title "Dumps Player $Version" --notes-file $nf
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 # 5. tell every running app right now (they still verify and download from GitHub)
-$topic = [regex]::Match((Get-Content 'appersion.py' -Raw), 'PUSH_TOPIC = "([^"]+)"').Groups[1].Value
+$topic = [regex]::Match((Get-Content $vf -Raw), 'PUSH_TOPIC = "([^"]+)"').Groups[1].Value
 if ($topic) {
   try { Invoke-RestMethod -Method Post -Uri "https://ntfy.sh/$topic" -Body "v$Version" -Headers @{ Title = "Dumps Player $Version" } | Out-Null; Write-Host "Push sent to running apps." }
   catch { Write-Host "Push failed ($($_.Exception.Message)) - apps will still find the update within 2 minutes." -ForegroundColor Yellow }
