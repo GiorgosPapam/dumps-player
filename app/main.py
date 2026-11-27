@@ -74,14 +74,14 @@ def _cleanup_old_exe():
     if not getattr(sys, "frozen", False):
         return
     old = os.path.splitext(sys.executable)[0] + ".old.exe"
-    for _ in range(10):
+    for _ in range(60):
         if not os.path.exists(old):
             return
         try:
             os.remove(old)
             return
         except OSError:
-            time.sleep(1)  # the old process may still be shutting down
+            time.sleep(1)  # the old process may still be shutting down (also retried on every start)
 
 
 def _daily_backup():
@@ -372,7 +372,12 @@ class Api:
         except OSError as e:
             return {"ok": False, "error": f"Could not replace the program file: {e}"}
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen([exe, "--updated"], close_fds=True, creationflags=flags, cwd=APP_DIR)
+        env = os.environ.copy()
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # start the new exe as a fresh app, not as our child
+        for k in list(env):
+            if k.startswith(("_PYI_", "_MEI")):
+                env.pop(k)
+        subprocess.Popen([exe, "--updated"], close_fds=True, creationflags=flags, cwd=APP_DIR, env=env)
         threading.Timer(0.8, self._window.destroy).start()
         return {"ok": True}
 
