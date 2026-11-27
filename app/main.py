@@ -8,12 +8,13 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 
 import webview
 
-from version import REPO, VERSION
+from version import PUSH_TOPIC, REPO, VERSION
 
 APP_NAME = "Dumps Player"
 # Settings/progress live in %APPDATA% (hidden); converted exams live in "Exams" next to the exe.
@@ -103,6 +104,63 @@ def _daily_backup():
 
 def _ver(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or "0")[:3]) or (0,)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _location(url):
+    """Return where github.com redirects url to (without downloading anything)."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "DumpsPlayer-Updater"})
+    try:
+        with opener.open(req, timeout=15) as r:
+            return r.geturl(), r.status
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 303, 307, 308):
+            return e.headers.get("Location", ""), e.code
+        raise
+
+
+def _latest_tag():
+    loc, _ = _location(f"https://github.com/{REPO}/releases/latest")
+    m = re.search(r"/releases/tag/v?([\w.\-]+)$", loc or "")
+    if not m:
+        raise ValueError("No release published yet")
+    return m.group(1)
+
+
+def _url_exists(url):
+    try:
+        _, code = _location(url)
+        return code in (200, 301, 302, 303, 307, 308)
+    except Exception:
+        return False
+
+
+def _push_listener(window):
+    """Stay subscribed to the release channel; on a message, tell the UI to check GitHub now."""
+    delay = 5
+    while True:
+        try:
+            req = urllib.request.Request(f"https://ntfy.sh/{PUSH_TOPIC}/json", headers={"User-Agent": "DumpsPlayer"})
+            with urllib.request.urlopen(req, timeout=120) as r:  # ntfy sends a keepalive every ~45 s
+                delay = 5
+                for raw in r:
+                    try:
+                        ev = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if ev.get("event") == "message":
+                        try:
+                            window.evaluate_js("window.onUpdatePush && window.onUpdatePush()")
+                        except Exception:
+                            pass
+        except Exception:
+            time.sleep(delay)
+            delay = min(delay * 2, 300)
 
 
 def _http_json(url):
@@ -294,19 +352,27 @@ class Api:
         return True
 
     def check_update(self):
+        """Find the newest release. Uses the github.com redirect (not the rate-limited API) so every
+        PC can check every couple of minutes; the API is only asked for notes when there is an update."""
         try:
-            rel = _http_json(f"https://api.github.com/repos/{REPO}/releases/latest")
-        except Exception as e:  # noqa: BLE001 - offline, rate limited, repo missing...
+            tag = _latest_tag()
+        except Exception as e:  # noqa: BLE001 - offline, proxy, repo missing...
             return {"ok": False, "error": str(e), "current": VERSION}
-        tag = (rel.get("tag_name") or "").lstrip("vV")
-        asset = next((a for a in rel.get("assets", []) if a.get("name", "").lower() == EXE_NAME.lower()), None)
-        return {
-            "ok": True, "current": VERSION, "latest": tag, "name": rel.get("name") or tag,
-            "available": bool(asset) and _ver(tag) > _ver(VERSION),
-            "notes": rel.get("body") or "", "page": rel.get("html_url"),
-            "url": asset and asset.get("browser_download_url"), "size": asset and asset.get("size"),
-            "digest": asset and asset.get("digest"),
-        }
+        info = {"ok": True, "current": VERSION, "latest": tag, "name": tag, "available": False,
+                "notes": "", "page": f"https://github.com/{REPO}/releases/tag/v{tag}",
+                "url": f"https://github.com/{REPO}/releases/download/v{tag}/{EXE_NAME}", "size": 0, "digest": None}
+        if _ver(tag) <= _ver(VERSION):
+            return info
+        try:  # details (notes, size, checksum) - optional
+            rel = _http_json(f"https://api.github.com/repos/{REPO}/releases/tags/v{tag}")
+            asset = next((a for a in rel.get("assets", []) if a.get("name", "").lower() == EXE_NAME.lower()), None)
+            if not asset:
+                return info  # release is still uploading its exe; try again on the next check
+            info.update(notes=(rel.get("body") or "").lstrip("﻿"), name=rel.get("name") or tag, url=asset.get("browser_download_url"),
+                        size=asset.get("size") or 0, digest=asset.get("digest"), available=True)
+        except Exception:  # API rate-limited: fall back to the direct download link
+            info["available"] = _url_exists(info["url"])
+        return info
 
     def _upd_progress(self, done, total):
         if self._window:
@@ -444,6 +510,8 @@ def main():
             time.sleep(1.5)
             window.evaluate_js("refreshExams().then(renderLibrary)")
         func = _open
+    if getattr(sys, "frozen", False) or "--push" in args:
+        threading.Thread(target=_push_listener, args=(window,), daemon=True).start()
     webview.start(func, fargs, debug="--debug" in args, private_mode=True)  # no browser cache: always load this build's UI
 
 

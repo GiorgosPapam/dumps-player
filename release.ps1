@@ -1,6 +1,6 @@
 <#
   Publish a new Dumps Player version to GitHub. Every PC running Dumps Player picks it up
-  automatically (checks on start and every 30 minutes; waits until a running exam is finished).
+  automatically (checks on start, every 2 minutes and when the window is focused; waits until a running exam is finished).
 
   Usage:
     .\release.ps1 -Version 2.2.0 -Notes "- New thing`n- Fixed thing"
@@ -19,7 +19,8 @@ if (-not $Notes) { $Notes = "Improvements and fixes." }
 
 # 1. stamp the version
 $vf = 'app\version.py'
-(Get-Content $vf -Raw) -replace 'VERSION = "[^"]*"', "VERSION = `"$Version`"" | Set-Content $vf -Encoding utf8 -NoNewline
+$utf8 = New-Object System.Text.UTF8Encoding($false)   # no BOM
+[IO.File]::WriteAllText((Resolve-Path $vf), ((Get-Content $vf -Raw) -replace 'VERSION = "[^"]*"', "VERSION = `"$Version`""), $utf8)
 
 # 2. build
 $dist = Join-Path $env:TEMP 'DumpsPlayerRelease'
@@ -37,7 +38,13 @@ if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
 # 4. publish the release with the exe attached (this is what the auto-updater downloads)
 $nf = Join-Path $env:TEMP "dp-notes-$Version.md"
-Set-Content $nf $Notes -Encoding utf8
+[IO.File]::WriteAllText($nf, $Notes, $utf8)
 gh release create "v$Version" $exe --title "Dumps Player $Version" --notes-file $nf
 if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+# 5. tell every running app right now (they still verify and download from GitHub)
+$topic = [regex]::Match((Get-Content 'appersion.py' -Raw), 'PUSH_TOPIC = "([^"]+)"').Groups[1].Value
+if ($topic) {
+  try { Invoke-RestMethod -Method Post -Uri "https://ntfy.sh/$topic" -Body "v$Version" -Headers @{ Title = "Dumps Player $Version" } | Out-Null; Write-Host "Push sent to running apps." }
+  catch { Write-Host "Push failed ($($_.Exception.Message)) - apps will still find the update within 2 minutes." -ForegroundColor Yellow }
+}
 Write-Host "Released v$Version - all PCs will update automatically." -ForegroundColor Green

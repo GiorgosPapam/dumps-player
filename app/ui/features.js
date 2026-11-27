@@ -754,9 +754,11 @@ async function updaterInit() {
   const wn = S.state.settings.whatsNew;
   if (wn && wn.version === UPD.info.version) { delete S.state.settings.whatsNew; persist(); setTimeout(() => showWhatsNew(wn), 700); }
   if (!UPD.info.frozen) return; // running from source: nothing to update
-  setTimeout(() => checkForUpdate(false), 5000);
-  setInterval(() => checkForUpdate(false), 30 * 60e3);
-  setInterval(maybeOfferUpdate, 60e3);
+  setTimeout(() => checkForUpdate(false), 4000);
+  setInterval(() => checkForUpdate(false), 2 * 60e3); // cheap check (github.com redirect, not the rate-limited API)
+  setInterval(maybeOfferUpdate, 30e3);
+  let lastFocus = 0;
+  window.addEventListener('focus', () => { if (Date.now() - lastFocus > 45e3) { lastFocus = Date.now(); checkForUpdate(false); } });
 }
 async function checkForUpdate(manual) {
   if (UPD.busy) return;
@@ -768,6 +770,11 @@ async function checkForUpdate(manual) {
   if (manual) UPD.snoozeUntil = 0;
   maybeOfferUpdate();
 }
+// instant notice from the release channel: check now, and again shortly in case GitHub is still publishing
+window.onUpdatePush = () => {
+  window.__pushCount = (window.__pushCount || 0) + 1;
+  [0, 15e3, 45e3, 120e3].forEach(ms => setTimeout(() => { if (!UPD.pending) checkForUpdate(false); }, ms));
+};
 const inActiveExam = () => S.view === 'exam' && S.sess && !S.sess.review;
 function maybeOfferUpdate() {
   const r = UPD.pending;
