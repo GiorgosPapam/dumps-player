@@ -1,0 +1,14 @@
+# private exam content - never commit
+private/
+*.pdf
+*.vce
+Exams/
+dev_exam.json
+# build output
+build/
+dist/
+__pycache__/
+*.pyc
+*.spec.bak
+.claude/settings.local.json
+.claude/

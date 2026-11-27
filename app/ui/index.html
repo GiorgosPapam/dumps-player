@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dumps Player</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bgfx"></div>
+<header id="topbar">
+  <button class="icon ghost" id="btnNav" title="Collapse menu"></button>
+  <div class="brand"><span class="logo">DP</span><span class="brand-name">Dumps Player</span></div>
+  <div id="topinfo"></div>
+  <div class="top-actions">
+    <button class="ghost search-btn" id="btnPalette" title="Search everything (Ctrl+K)"><span class="ico-slot" data-ico="search"></span><span class="sb-text">Search…</span><kbd>Ctrl K</kbd></button>
+    <button class="icon ghost" id="btnFontDown" title="Smaller text">A−</button>
+    <button class="icon ghost" id="btnFontUp" title="Larger text">A+</button>
+    <button class="icon ghost" id="btnTheme" title="Toggle light/dark"></button>
+  </div>
+</header>
+
+<div id="app">
+  <nav id="nav"></nav>
+  <main id="view"></main>
+</div>
+
+<!-- modal -->
+<div id="modalBack" class="hidden"><div id="modal"></div></div>
+<!-- lightbox -->
+<div id="lightbox" class="hidden"><img id="lbImg" alt=""><div class="lb-hint">Click image to toggle zoom · Esc to close</div></div>
+<div id="toast" class="hidden"></div>
+<canvas id="confetti"></canvas>
+
+<script src="app.js"></script>
+<script src="features.js"></script>
+</body>
+</html>
