@@ -10,7 +10,7 @@ DROP = re.compile(r'pymupdf[\\/](layout|mupdf-devel)[\\/]', re.I)
 a = Analysis(
     ['app/main.py'],
     pathex=['app'],
-    datas=[('app/ui/index.html', 'ui'), ('app/ui/style.css', 'ui'), ('app/ui/app.js', 'ui'), ('app/ui/features.js', 'ui')],
+    datas=[('app/ui/index.html', 'ui'), ('app/ui/style.css', 'ui'), ('app/ui/app.js', 'ui'), ('app/ui/features.js', 'ui'), ('app/ui/logo.svg', 'ui')],
     hiddenimports=['pdf_parser', 'interactive_data', 'auto_interactive', 'version'],
     excludes=EXCLUDES,
     noarchive=False,

@@ -1,4 +1,6 @@
-# Dumps Player
+<p align="center"><img src="assets/logo.png" width="140" alt="Dumps Player logo"></p>
+
+<h1 align="center">Dumps Player</h1>
 
 A modern desktop app for practising certification exams from PDF question banks.
 

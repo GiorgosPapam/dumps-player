@@ -1,4 +1,4 @@
-"""Interactive versions of drag-and-drop / hotspot questions.
+r"""Interactive versions of drag-and-drop / hotspot questions.
 
 In exam PDFs these questions are only pictures. Their items and answers can be supplied in a
 private data file that is NOT part of the app or this repository:
