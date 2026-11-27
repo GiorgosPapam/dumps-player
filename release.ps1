@@ -11,7 +11,7 @@ param(
   [string] $Notes = "",
   [string] $NotesFile = ""
 )
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'   # native tools write progress to stderr; we check exit codes instead
 Set-Location $PSScriptRoot
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 2.2.0" }
 if ($NotesFile) { $Notes = Get-Content $NotesFile -Raw }
@@ -29,12 +29,15 @@ $exe = Join-Path $dist 'DumpsPlayer.exe'
 
 # 3. commit, tag, push
 git add -A
-git commit -m "Release v$Version"
+git commit -q -m "Release v$Version"   # may be empty if nothing changed besides the build
 git tag "v$Version"
-git push origin HEAD --tags
+if ($LASTEXITCODE -ne 0) { throw "Tag v$Version already exists" }
+git push -q origin HEAD --tags
+if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
 # 4. publish the release with the exe attached (this is what the auto-updater downloads)
 $nf = Join-Path $env:TEMP "dp-notes-$Version.md"
 Set-Content $nf $Notes -Encoding utf8
 gh release create "v$Version" $exe --title "Dumps Player $Version" --notes-file $nf
+if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 Write-Host "Released v$Version - all PCs will update automatically." -ForegroundColor Green
