@@ -427,3 +427,9 @@ mark { background: rgba(245, 158, 11, .4); color: inherit; border-radius: 3px; }
 .keys-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; align-items: center; font-size: .92em; }
 .keys-grid kbd { justify-self: start; font-size: .8em; padding: 4px 8px; }
 .exam-countdown { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 6px 12px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--line2); font-size: .88em; font-weight: 600; }
+
+/* copyright (bottom-left, always visible) */
+#copyright { position: fixed; left: 14px; bottom: 6px; z-index: 20; font-size: 11px; color: var(--muted); opacity: .8; pointer-events: none; white-space: nowrap; letter-spacing: .01em; }
+#nav { padding-bottom: 30px; }
+body.focus .bottombar { padding-bottom: 24px; }
+body.nav-min #copyright { font-size: 10px; }

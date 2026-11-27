@@ -28,3 +28,6 @@ python app/main.py           # run from source
 
 Progress is stored in `%APPDATA%\DumpsPlayer\state.json` (daily backups in `backups\`).
 Optional hand-made answers for picture-only questions: `%APPDATA%\DumpsPlayer\interactive.json` (see `app/interactive_data.py`).
+
+---
+© 2026 Giorgos Papameletiou

@@ -31,7 +31,9 @@
 <div id="lightbox" class="hidden"><img id="lbImg" alt=""><div class="lb-hint">Click image to toggle zoom · Esc to close</div></div>
 <div id="toast" class="hidden"></div>
 <canvas id="confetti"></canvas>
+<div id="copyright">© <span id="cpYear"></span> Giorgos Papameletiou</div>
 
+<script>document.getElementById("cpYear").textContent = new Date().getFullYear();</script>
 <script src="app.js"></script>
 <script src="features.js"></script>
 </body>
