@@ -100,7 +100,12 @@ async function refreshExams() {
   for (const id of Object.keys(S.cache)) if (!S.exams.some(e => e.id === id)) delete S.cache[id];
 }
 async function loadExam(id) {
-  if (!S.cache[id]) S.cache[id] = await API.get_exam(id);
+  if (!S.cache[id]) {
+    const meta = S.exams.find(e => e.id === id) || {};
+    if (meta.shared) toast(`${ico('cloud')} Loading ${esc(meta.title || 'exam')}…`, 8000);
+    S.cache[id] = await API.get_exam(id, meta.version || '');
+    if (meta.shared) { const t = $('#toast'); if (t) t.classList.add('hidden'); }
+  }
   const ex = S.cache[id];
   if (!ex._map) { ex._map = {}; for (const q of ex.questions) ex._map[q.n] = q; }
   return ex;
@@ -270,27 +275,29 @@ function examCard(e) {
 }
 
 function examMenu(e) {
+  const cloud = !!e.shared;
   modal(`<h2>${esc(e.title)}</h2>
-    <div class="muted small" style="margin-bottom:12px">Source: ${esc(e.source || '–')}</div>
+    <div class="muted small" style="margin-bottom:12px">${cloud ? `${ico('cloud')} In the shared library` : 'Local exam'}${e.meta?.version ? ' · v' + esc(e.meta.version) : ''}</div>
     <div class="row">
-      <button id="mRen">Rename</button><button id="mExp">Export .json</button>
-      <button id="mRst">Reset statistics</button><button id="mDel" class="danger">Remove from library</button>
-    </div><div class="modal-actions"><button id="mClose">Close</button></div>`, m => {
+      <button id="mExp">${ico('download')} Export .json</button>
+      <button id="mRst">Reset my statistics</button>
+    </div>
+    ${cloud ? `<div class="muted small" style="margin-top:12px">To remove or rename a shared exam for everyone, use the License Manager. Importing a newer version replaces it automatically.</div>` : '<div class="row" style="margin-top:8px"><button id="mDel" class="danger">Remove</button></div>'}
+    <div class="modal-actions"><button id="mClose">Close</button></div>`, m => {
     $('#mClose', m).onclick = closeModal;
-    $('#mRen', m).onclick = async () => { const t = await prompt2('Rename exam', 'Title', e.title); if (t) { await API.rename_exam(e.id, t); delete S.cache[e.id]; await refreshExams(); renderLibrary(S.libVendor); } };
     $('#mExp', m).onclick = async () => { closeModal(); if (await API.export_exam(e.id)) toast('Exported'); };
     $('#mRst', m).onclick = async () => {
-      if (await ask('Reset statistics', 'Clear answer statistics, marks and history for this exam?', [{ label: 'Cancel', value: false }, { label: 'Reset', value: true, cls: 'primary' }])) {
-        delete S.state.stats[e.id]; delete S.state.marks[e.id]; S.state.history = S.state.history.filter(h => h.examId !== e.id); persist(true); renderLibrary();
+      if (await ask('Reset my statistics', 'Clear your answer statistics, marks and history for this exam on this PC?', [{ label: 'Cancel', value: false }, { label: 'Reset', value: true, cls: 'primary' }])) {
+        delete S.state.stats[e.id]; delete S.state.marks[e.id]; S.state.history = S.state.history.filter(h => h.examId !== e.id); persist(true); closeModal(); renderLibrary(S.libVendor);
       }
     };
-    $('#mDel', m).onclick = async () => {
-      if (await ask('Remove exam', `Remove <b>${esc(e.title)}</b> from the library? Its statistics, saved sessions and history are removed too. The original PDF is not touched.`, [{ label: 'Cancel', value: false }, { label: 'Remove', value: true, cls: 'primary' }])) {
+    if ($('#mDel', m)) $('#mDel', m).onclick = async () => {
+      if (await ask('Remove exam', `Remove <b>${esc(e.title)}</b>? Your statistics and history for it are removed too.`, [{ label: 'Cancel', value: false }, { label: 'Remove', value: true, cls: 'primary' }])) {
         await API.remove_exam(e.id);
         delete S.state.stats[e.id]; delete S.state.marks[e.id];
         S.state.sessions = S.state.sessions.filter(s => s.examId !== e.id);
         S.state.history = S.state.history.filter(h => h.examId !== e.id);
-        persist(true); await refreshExams(); renderLibrary();
+        persist(true); closeModal(); await refreshExams(); renderLibrary(S.libVendor);
       }
     };
   });
@@ -315,13 +322,13 @@ async function importExam() {
     <div id="impFile" style="font-weight:600;margin-bottom:8px">Choose one or more PDF files in the dialog…</div>
     <div class="pbar"><div id="impBar"></div></div>
     <div class="row" style="margin-top:6px"><span id="impProg" class="muted small">Waiting for file selection</span><span class="spacer"></span><b id="impPct">0%</b></div>
-    <div class="muted small" style="margin-top:10px">The PDF is converted once and saved as a .json file in the Exams folder.</div>`);
+    <div class="muted small" style="margin-top:10px">The PDF is converted once and added to the shared library — everyone with access gets it automatically.</div>`);
   let r;
   try { r = await API.import_file(null); } catch (err) { r = { ok: false, errors: [String(err)] }; }
   closeModal();
   if (r.cancel) return;
-  await refreshExams(); renderLibrary();
-  const lines = (r.added || []).map(a => `✔ ${esc(a.title)} — ${a.count} questions → saved as Exams\\${esc(a.id)}.json`).concat((r.errors || []).map(x => `✖ ${esc(x)}`));
+  await refreshExams(); renderLibrary(S.libVendor);
+  const lines = (r.added || []).map(a => `✔ ${esc(a.title)} — ${a.count} questions${a.shared ? ' · added to the shared library' : ''}${a.replaced?.length ? ` (replaced an older version)` : ''}`).concat((r.errors || []).map(x => `✖ ${esc(x)}`));
   await ask(r.ok ? 'Import complete' : 'Import failed', lines.join('<br>') || 'Nothing imported.', [{ label: 'OK', value: 1, cls: 'primary' }]);
 }
 
