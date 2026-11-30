@@ -1,5 +1,5 @@
 """App version. release.ps1 bumps this; the updater compares it with the latest GitHub release."""
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 REPO = "GiorgosPapam/dumps-player"
 # release.ps1 posts to this ntfy.sh topic so running apps hear about a new release instantly.
 # The message is only a "check now" signal: updates always come from the GitHub release (checksum verified).

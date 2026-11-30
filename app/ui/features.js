@@ -934,12 +934,13 @@ async function startLibrarySync(background) {
   if (r.revoked) { await API.sign_out?.(); S.cloud = { cloud: true, activated: false }; renderLicenseGate('Your license was turned off. Contact your admin.'); return; }
   if (r.ok && r.folders && r.folders.length) S.folders = r.folders;  // authoritative folder list from the sync
   if (r.ok && r.label && r.label !== S.state.settings.candidate) { S.state.settings.candidate = r.label; if (S.cloud) S.cloud.label = r.label; persist(); }
-  if (r.ok && (r.downloaded || r.removed || !background)) {
+  if (r.ok) {
+    // the library is a live view of the Drive, so always re-fetch the catalog and re-draw
+    const before = S.exams.map(e => `${e.id}:${e.version}`).sort().join('|');
     await refreshExams();
+    const after = S.exams.map(e => `${e.id}:${e.version}`).sort().join('|');
     if (['home', 'library', 'review', 'stats'].includes(S.view)) navigate(S.view);
-    if (r.downloaded) toast(`${ico('cloud')} ${r.downloaded} new exam${r.downloaded === 1 ? '' : 's'} added to your library`, 3600);
-  } else if (r.ok && S.view === 'library') {
-    renderLibrary(S.libVendor);
+    if (before && after !== before) toast(`${ico('cloud')} Your library was updated`, 2600);
   }
   // keep in sync: a cheap "did anything change?" poll every 15s, plus on window focus and on push
   if (!SYNC.timer) SYNC.timer = setInterval(pollLibrary, 15e3);
