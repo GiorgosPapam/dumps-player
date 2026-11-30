@@ -681,6 +681,7 @@ function selfGrade(ok) {
   const s = S.sess, q = curQ();
   const had = s.self[q.n];
   s.self[q.n] = ok;
+  if (had !== ok) sfx(ok);
   if (had === undefined) score(q);
   else if (had !== ok) { const st = S.state.stats[s.examId][q.n]; if (ok) { st.ok++; st.wrong--; } else { st.ok--; st.wrong++; } }
   syncSession(); renderQuestion(true);

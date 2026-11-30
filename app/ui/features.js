@@ -671,18 +671,40 @@ closeModal = function () { _closeModal(); $('#modal').classList.remove('palette'
 
 /* ============================================================ EFFECTS */
 let AC = null;
+function audioCtx() {
+  if (!AC) {
+    AC = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    // A silent, always-running source keeps Windows from putting the audio output to sleep,
+    // which otherwise swallows the start of a short sound after a pause.
+    const keep = AC.createConstantSource(), g = AC.createGain();
+    g.gain.value = 0; keep.connect(g).connect(AC.destination); keep.start();
+  }
+  return AC;
+}
+// unlock / wake the audio on any click or key press so it is ready before the answer is checked
+['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, () => {
+  if (!S.state.settings.sound) return;
+  try { const c = audioCtx(); if (c.state !== 'running') c.resume(); } catch { /* no audio */ }
+}, true));
 function sfx(ok) {
   if (!S.state.settings.sound) return;
-  try {
-    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
-    const t = AC.currentTime, notes = ok ? [[660, 0], [990, .09]] : [[220, 0], [175, .11]];
-    for (const [f, d] of notes) {
-      const o = AC.createOscillator(), g = AC.createGain();
-      o.type = ok ? 'sine' : 'triangle'; o.frequency.value = f;
-      g.gain.setValueAtTime(.0001, t + d); g.gain.exponentialRampToValueAtTime(ok ? .13 : .16, t + d + .015); g.gain.exponentialRampToValueAtTime(.0001, t + d + .24);
-      o.connect(g).connect(AC.destination); o.start(t + d); o.stop(t + d + .26);
-    }
-  } catch { /* audio not available */ }
+  let c;
+  try { c = audioCtx(); } catch { return; }
+  const play = () => {
+    try {
+      // schedule relative to the clock at play time, slightly ahead, so a slow redraw can't make it silent
+      const t = c.currentTime + .03, notes = ok ? [[660, 0], [990, .09]] : [[220, 0], [175, .11]];
+      for (const [f, d] of notes) {
+        const o = c.createOscillator(), g = c.createGain();
+        o.type = ok ? 'sine' : 'triangle'; o.frequency.value = f;
+        g.gain.setValueAtTime(.0001, t + d); g.gain.exponentialRampToValueAtTime(ok ? .13 : .16, t + d + .015); g.gain.exponentialRampToValueAtTime(.0001, t + d + .24);
+        o.connect(g).connect(c.destination); o.start(t + d); o.stop(t + d + .26);
+      }
+    } catch { /* audio not available */ }
+  };
+  // run after the current work (the question redraw) has finished
+  const go = () => setTimeout(play, 0);
+  if (c.state !== 'running') c.resume().then(go, go); else go();
 }
 function celebrate() {
   if (!S.state.settings.confetti) return;
