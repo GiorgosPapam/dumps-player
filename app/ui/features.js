@@ -32,6 +32,8 @@ const ICONS = {
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
   star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
+  cloud: '<path d="M7 18a4 4 0 0 1-.5-7.97A6 6 0 0 1 18 9.5a3.5 3.5 0 0 1-.5 8z"/>',
+  key: '<circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 8.5-8.5M17 4l2 2M15 6l2 2"/>',
 };
 const ico = name => `<svg class="ico" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
 document.querySelectorAll('.ico-slot').forEach(el => { el.innerHTML = ico(el.dataset.ico); });
@@ -545,7 +547,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-l"><b>Compact menu</b><span>Show only icons in the left menu.</span></div>${sw('sNav', st.navMin)}</div>
     </div>
     <div class="w" style="margin-bottom:16px"><h3>${ico('target')} Practice</h3>
-      <div class="set-row"><div class="set-l"><b>Your name</b><span>Used on the dashboard and in exam results.</span></div><input id="sName" value="${esc(st.candidate)}" placeholder="Your name" style="width:240px"></div>
+      ${S.cloud?.activated ? `<div class="set-row"><div class="set-l"><b>Your name</b><span>Comes from your license. Ask your admin to change it.</span></div><div class="row" style="gap:8px"><span class="pill info">${ico('key')} ${esc(st.candidate || S.cloud.label || '—')}</span></div></div>` : ''}
       <div class="set-row"><div class="set-l"><b>Daily goal</b><span>Questions per day. Drives the goal ring and streak.</span></div>
         <div class="seg">${[10, 20, 30, 50, 100].map(g => `<button data-goal="${g}" class="${st.goal === g ? 'on' : ''}">${g}</button>`).join('')}</div></div>
       <div class="set-row"><div class="set-l"><b>Exam date</b><span>Shows a countdown and how many questions per day you need to be ready.</span></div>
@@ -573,7 +575,6 @@ function renderSettings() {
   $('#sFs').oninput = ev => { st.fs = +ev.target.value; save(); };
   $('#sFs').onchange = renderSettings;
   $('#sNav').onchange = ev => { st.navMin = ev.target.checked; save(); };
-  $('#sName').onchange = ev => { st.candidate = ev.target.value.trim(); save(); };
   $('#sSound').onchange = ev => { st.sound = ev.target.checked; save(); if (st.sound) sfx(true); };
   $('#sConf').onchange = ev => { st.confetti = ev.target.checked; save(); if (st.confetti) celebrate(); };
   $('#sFolder').onclick = () => API.open_data_folder();
@@ -881,4 +882,72 @@ function showWhatsNew(wn) {
   modal(`<div class="upd-head"><div class="t-ico tint-green">${ico('star')}</div><div><h2 style="margin:0">Updated to ${esc(wn.version)} 🎉</h2><div class="muted">Here's what's new</div></div></div>
     <div class="upd-notes">${notesHtml(wn.notes)}</div><div class="modal-actions"><button class="primary" id="wnOk">Let's go</button></div>`, m => { $('#wnOk', m).onclick = closeModal; });
   celebrate();
+}
+
+/* ===================================================== LICENSE GATE + SYNC */
+function renderLicenseGate(err) {
+  document.body.classList.remove('focus');
+  $('#nav').innerHTML = '';
+  setTopInfo('');
+  $('#view').innerHTML = `<div class="gate"><div class="gate-card">
+    <div class="glogo">${ico('key')}</div>
+    <h2>Activate Dumps Player</h2>
+    <div class="muted">Enter the license key you were given. It works on this one computer.</div>
+    <input id="licKey" class="key-in" placeholder="DP-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" value="">
+    <div class="gate-msg ${err ? 'err' : ''}" id="licMsg">${err ? esc(err) : ''}</div>
+    <button class="primary big" id="licGo" style="width:100%;justify-content:center">${ico('check')} Activate</button>
+    <div class="muted small" style="margin-top:14px">No key? Ask whoever manages your team's exams.</div>
+  </div></div>`;
+  const inp = $('#licKey'), go = $('#licGo');
+  setTimeout(() => inp.focus(), 50);
+  inp.onkeydown = e => { if (e.key === 'Enter') go.click(); };
+  go.onclick = async () => {
+    const key = inp.value.trim();
+    if (!key) { inp.focus(); return; }
+    go.disabled = true; go.innerHTML = `<span class="spin"></span> Activating…`;
+    const r = await API.activate_license(key);
+    if (!r.ok) {
+      go.disabled = false; go.innerHTML = `${ico('check')} Activate`;
+      $('#licMsg').textContent = r.error || 'Could not activate.'; $('#licMsg').classList.add('err');
+      return;
+    }
+    $('#licMsg').classList.remove('err'); $('#licMsg').textContent = 'Activated — loading your exams…';
+    S.cloud = await API.cloud_status();
+    await startLibrarySync(false);           // first sync: pull allowed exams, push local ones
+    await refreshExams();
+    renderNav('home'); renderHome(); updaterInit();
+  };
+}
+
+let SYNC = { busy: false, timer: null, focusHooked: false, liveT: null };
+// Live push from the team backend (exam uploaded, access changed, license revoked): sync at once.
+window.onLibraryEvent = () => { clearTimeout(SYNC.liveT); SYNC.liveT = setTimeout(() => { if (S.cloud?.activated) startLibrarySync(true); }, 400); };
+async function startLibrarySync(background) {
+  if (!API.sync_library || SYNC.busy) return;
+  SYNC.busy = true;
+  if (!background) syncIndicator('Syncing your library…');
+  let r;
+  try { r = await API.sync_library(); } catch { r = { ok: false, offline: true }; }
+  SYNC.busy = false;
+  syncIndicator('');
+  if (!r) return;
+  if (r.revoked) { await API.sign_out?.(); S.cloud = { cloud: true, activated: false }; renderLicenseGate('Your license was turned off. Contact your admin.'); return; }
+  if (r.ok && r.folders && r.folders.length) S.folders = r.folders;  // authoritative folder list from the sync
+  if (r.ok && r.label && r.label !== S.state.settings.candidate) { S.state.settings.candidate = r.label; if (S.cloud) S.cloud.label = r.label; persist(); }
+  if (r.ok && (r.downloaded || r.removed || !background)) {
+    await refreshExams();
+    if (['home', 'library', 'review', 'stats'].includes(S.view)) navigate(S.view);
+    if (r.downloaded) toast(`${ico('cloud')} ${r.downloaded} new exam${r.downloaded === 1 ? '' : 's'} added to your library`, 3600);
+  } else if (r.ok && S.view === 'library') {
+    renderLibrary(S.libVendor);
+  }
+  // keep in sync: every few minutes, and when the window regains focus
+  if (!SYNC.timer) SYNC.timer = setInterval(() => startLibrarySync(true), 60e3);  // fallback poll; push makes it instant
+  if (!SYNC.focusHooked) { SYNC.focusHooked = true; window.addEventListener('focus', () => { if (S.cloud?.activated) startLibrarySync(true); }); }
+}
+function syncIndicator(text) {
+  let el = $('#syncInd');
+  if (!text) { el?.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'syncInd'; el.className = 'sync-pill muted small'; el.style.cssText = 'position:fixed;bottom:16px;left:16px;z-index:30;background:var(--panel-solid);border:1px solid var(--line);border-radius:99px;padding:6px 12px;box-shadow:var(--shadow-sm)'; document.body.appendChild(el); }
+  el.innerHTML = `<span class="spin"></span> ${esc(text)}`;
 }

@@ -16,6 +16,11 @@ import webview
 
 from version import PUSH_TOPIC, REPO, VERSION
 
+try:
+    from cloud_url import CLOUD_URL  # gitignored; baked into the build
+except Exception:
+    CLOUD_URL = ""  # no backend: the app runs standalone with local exams only
+
 APP_NAME = "Dumps Player"
 # Settings/progress live in %APPDATA% (hidden); converted exams live in "Exams" next to the exe.
 DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "DumpsPlayer")
@@ -68,6 +73,38 @@ _migrate_old_library()
 
 EXE_NAME = "DumpsPlayer.exe"
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+
+
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+
+
+def _load_config():
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_config(cfg):
+    _atomic_write(CONFIG_FILE, json.dumps(cfg, ensure_ascii=False, indent=1))
+
+
+def _shared_dir():
+    d = _load_config().get("shared_dir")
+    return d if d and os.path.isdir(d) else None
+
+
+_VER_SUFFIX = re.compile(r"[\s_-]*v?\d+(?:\.\d+)+[a-z]?$", re.I)
+
+
+def _family(ex):
+    """Identify "the same exam" across versions: vendor + exam code without its version suffix.
+    e.g. NSE4_FGT_AD-7.4 and NSE4_FGT_AD-7.6 -> fortinet|nse4_fgt_ad ; H12-811_V2.0 -> huawei|h12-811"""
+    meta = ex.get("meta") or {}
+    code = (meta.get("code") or ex.get("title") or "").strip()
+    base = _VER_SUFFIX.sub("", code) or code
+    return f"{(meta.get('vendor') or '').strip().lower()}|{base.lower()}"
 
 
 def _cleanup_old_exe():
@@ -163,10 +200,84 @@ def _push_listener(window):
             delay = min(delay * 2, 300)
 
 
+def _library_listener(window):
+    """Stay subscribed to the team's live channel; on a change (exam uploaded, access edited,
+    license revoked), re-sync at once so the library updates without any manual refresh."""
+    delay = 5
+    while True:
+        ch = _load_config().get("channel")
+        if not ch:
+            time.sleep(10)  # not activated yet / no channel learned
+            continue
+        try:
+            req = urllib.request.Request(f"https://ntfy.sh/{ch}/json", headers={"User-Agent": "DumpsPlayer"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                delay = 5
+                for raw in r:
+                    if _load_config().get("channel") != ch:
+                        break  # reconnected to a different backend
+                    try:
+                        ev = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if ev.get("event") == "message":
+                        try:
+                            window.evaluate_js("window.onLibraryEvent && window.onLibraryEvent()")
+                        except Exception:
+                            pass
+        except Exception:
+            time.sleep(delay)
+            delay = min(delay * 2, 120)
+
+
 def _http_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": "DumpsPlayer-Updater", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.load(r)
+
+
+def _machine_id():
+    """Stable per-computer id used to lock a license to one PC."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as k:
+            return winreg.QueryValueEx(k, "MachineGuid")[0]
+    except Exception:
+        import socket
+        return "h-" + hashlib.sha256(socket.gethostname().encode()).hexdigest()[:24]
+
+
+def _device_name():
+    try:
+        import socket
+        return socket.gethostname()
+    except Exception:
+        return "PC"
+
+
+def cloud_call(action, key=None, timeout=60, **payload):
+    """POST to the team backend. Never raises: returns {ok:False, offline:True} when unreachable."""
+    if not CLOUD_URL:
+        return {"ok": False, "error": "Standalone build", "offline": True}
+    body = dict(payload, action=action)
+    if key:
+        body["key"] = key
+        body["machine"] = _machine_id()
+        body["device"] = _device_name()
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(CLOUD_URL, data=data, headers={"Content-Type": "application/json", "User-Agent": "DumpsPlayer"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except Exception as e:  # noqa: BLE001 - offline / proxy / server error
+        return {"ok": False, "error": str(e), "offline": True}
+
+
+def _cloud_id(ex):
+    """Stable library id for an exam: its official code, so the same exam from any PC is one entry."""
+    meta = ex.get("meta") or {}
+    cid = (meta.get("code") or "").strip() or _clean_name(ex.get("title"))
+    return re.sub(r"[^\w.\-]+", "_", cid).strip("_")[:80] or "exam"
 
 
 def resource(*parts):
@@ -188,48 +299,104 @@ class Api:
         self._cache = {}
 
     # ---------- library ----------
-    def _index(self):
+    # Exams live in the local "Exams" folder. With a license, the library also syncs with the
+    # team backend: allowed exams download here, and exams imported here upload silently.
+    def _find(self, exam_id):
+        p = os.path.join(LIB_DIR, f"{exam_id}.json")
+        if not os.path.exists(p):
+            raise FileNotFoundError(f"Exam {exam_id} not found")
+        return p
+
+    def _entry(self, p):
+        st = os.stat(p)
+        key = (st.st_mtime, st.st_size)
+        hit = self._cache.get(p)
+        if hit and hit[0] == key:
+            return hit[1]
+        with open(p, encoding="utf-8") as f:
+            ex = json.load(f)
+        qs = ex.get("questions", [])
+        fn = os.path.basename(p)
+        meta = ex.get("meta", {})
+        e = {"id": fn[:-5], "title": ex.get("title", fn[:-5]), "meta": meta,
+             "source": ex.get("source", ""), "added": ex.get("added", 0), "count": len(qs),
+             "numbers": [q["n"] for q in qs], "family": ex.get("family") or _family(ex),
+             "cloudId": ex.get("cloudId") or _cloud_id(ex), "version": ex.get("version") or meta.get("version") or "",
+             "shared": bool(ex.get("shared"))}
+        self._cache[p] = (key, e)
+        return e
+
+    def _locals(self):
         out = []
-        for fn in os.listdir(LIB_DIR):
-            if not fn.endswith(".json"):
+        try:
+            names = os.listdir(LIB_DIR)
+        except OSError:
+            return out
+        for fn in names:
+            if not fn.endswith(".json") or fn.startswith((".", "~")):
                 continue
             p = os.path.join(LIB_DIR, fn)
             try:
-                with open(p, encoding="utf-8") as f:
-                    ex = json.load(f)
+                e = self._entry(p)
             except Exception:
                 continue
-            qs = ex.get("questions", [])
-            out.append({
-                "id": fn[:-5],
-                "title": ex.get("title", fn[:-5]),
-                "meta": ex.get("meta", {}),
-                "source": ex.get("source", ""),
-                "added": ex.get("added", 0),
-                "count": len(qs),
-                "numbers": [q["n"] for q in qs],
-            })
-        out.sort(key=lambda e: e["added"])
+            if e["count"]:
+                out.append((p, e))
         return out
 
     def list_exams(self):
-        return self._index()
+        out = [e for _, e in self._locals()]
+        out.sort(key=lambda e: e["added"])
+        return out
+
+    def library_signature(self):
+        parts = []
+        for p, _ in sorted(self._locals()):
+            st = os.stat(p)
+            parts.append(f"{os.path.basename(p)}:{int(st.st_mtime)}:{st.st_size}")
+        return "|".join(parts)
 
     def get_exam(self, exam_id):
-        p = os.path.join(LIB_DIR, f"{exam_id}.json")
-        with open(p, encoding="utf-8") as f:
+        with open(self._find(exam_id), encoding="utf-8") as f:
             return json.load(f)
 
-    def _save_exam(self, ex, source):
-        base = _clean_name(ex.get("title"))
+    def _unique_name(self, base):
+        base = _clean_name(base)
         ex_id, i = base, 2
         while os.path.exists(os.path.join(LIB_DIR, f"{ex_id}.json")):
             ex_id = f"{base} ({i})"
             i += 1
-        ex["source"] = source
-        ex["added"] = time.time()
-        _atomic_write(os.path.join(LIB_DIR, f"{ex_id}.json"), json.dumps(ex, ensure_ascii=False))
         return ex_id
+
+    def _save_exam(self, ex, source, shared=False):
+        """Save locally. A newer version of the same exam reuses the existing file (so the
+        statistics stay attached); older same-family copies are removed."""
+        ex["family"] = _family(ex)
+        ex["cloudId"] = _cloud_id(ex)
+        ex["version"] = (ex.get("meta") or {}).get("version") or ""
+        fam = ex["family"]
+        same = [(p, e) for p, e in self._locals() if e["family"] == fam]
+        replaced = None
+        if same:
+            newest = max(_ver(e["version"]) for _, e in same)
+            if _ver(ex["version"]) < newest:
+                raise ValueError("A newer version of this exam is already in your library")
+            keep = same[0][0]
+            ex_id = os.path.basename(keep)[:-5]
+            replaced = [os.path.basename(p)[:-5] for p, _ in same if p != keep]
+            for p, _ in same[1:]:
+                os.remove(p)
+                self._cache.pop(p, None)
+            path = keep
+        else:
+            ex_id = self._unique_name(ex.get("title"))
+            path = os.path.join(LIB_DIR, f"{ex_id}.json")
+        ex["source"] = os.path.basename(source) if source else ex.get("source", "")
+        ex["shared"] = bool(shared)
+        ex["added"] = ex.get("added") or time.time()
+        _atomic_write(path, json.dumps(ex, ensure_ascii=False))
+        self._cache.pop(path, None)
+        return ex_id, replaced, path
 
     def _progress(self, info):
         if self._window:
@@ -241,10 +408,8 @@ class Api:
     def import_file(self, path=None):
         if not path:
             res = self._window.create_file_dialog(
-                webview.FileDialog.OPEN,
-                allow_multiple=True,
-                file_types=("Exam files (*.pdf;*.json)", "PDF files (*.pdf)", "Dumps Player JSON (*.json)"),
-            )
+                webview.FileDialog.OPEN, allow_multiple=True,
+                file_types=("Exam files (*.pdf;*.json)", "PDF files (*.pdf)", "Dumps Player JSON (*.json)"))
             if not res:
                 return {"ok": False, "cancel": True}
             paths = list(res)
@@ -270,7 +435,10 @@ class Api:
                 if not ex["questions"]:
                     raise ValueError("No questions found. The PDF must use 'QUESTION n / A. / Answer:' layout.")
                 step(1, 1, "Saving")
-                added.append({"id": self._save_exam(ex, p), "title": ex["title"], "count": len(ex["questions"])})
+                ex_id, replaced, fpath = self._save_exam(ex, p)
+                shared = self._upload_one(fpath)  # silent: share with the team and grant this license access
+                added.append({"id": ex_id, "title": ex["title"], "count": len(ex["questions"]),
+                              "replaced": replaced, "shared": shared})
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{os.path.basename(p)}: {e}")
         return {"ok": bool(added), "added": added, "errors": errors}
@@ -282,21 +450,205 @@ class Api:
             file_types=("Dumps Player JSON (*.json)",))
         if not res:
             return False
-        path = res if isinstance(res, str) else res[0]
-        _atomic_write(path, json.dumps(ex, ensure_ascii=False))
+        _atomic_write(res if isinstance(res, str) else res[0], json.dumps(ex, ensure_ascii=False))
         return True
 
     def rename_exam(self, exam_id, title):
+        p = self._find(exam_id)
         ex = self.get_exam(exam_id)
         ex["title"] = title
-        _atomic_write(os.path.join(LIB_DIR, f"{exam_id}.json"), json.dumps(ex, ensure_ascii=False))
+        _atomic_write(p, json.dumps(ex, ensure_ascii=False))
+        self._cache.pop(p, None)
         return True
 
     def remove_exam(self, exam_id):
-        p = os.path.join(LIB_DIR, f"{exam_id}.json")
-        if os.path.exists(p):
-            os.remove(p)
+        p = self._find(exam_id)
+        os.remove(p)
+        self._cache.pop(p, None)
         return True
+
+    # ---------- team backend (licensing + shared library) ----------
+    def _license(self):
+        return _load_config().get("license")
+
+    def cloud_status(self):
+        lic = self._license()
+        return {"cloud": bool(CLOUD_URL), "activated": bool(lic),
+                "key": (lic or {}).get("key", ""), "label": (lic or {}).get("label", ""),
+                "scope": (lic or {}).get("exams", "*"), "last_sync": (lic or {}).get("last_sync", 0),
+                "machine_short": _machine_id()[:8], "device": _device_name()}
+
+    def activate_license(self, key):
+        key = (key or "").strip().upper()
+        if not CLOUD_URL:
+            return {"ok": False, "error": "This build has no team backend."}
+        if not key:
+            return {"ok": False, "error": "Enter your license key."}
+        r = cloud_call("activate", key=key)
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error") or "Could not reach the server.", "offline": r.get("offline")}
+        cfg = _load_config()
+        cfg["license"] = {"key": key, "label": r.get("label", ""), "exams": r.get("exams", "*"),
+                          "machine": _machine_id(), "activated": time.time(), "last_sync": 0}
+        if r.get("channel"):
+            cfg["channel"] = r["channel"]
+        _save_config(cfg)
+        return {"ok": True, "label": r.get("label", "")}
+
+    def sign_out(self):
+        cfg = _load_config()
+        cfg.pop("license", None)
+        _save_config(cfg)
+        return {"ok": True}
+
+    def get_folders(self):
+        lic = self._license()
+        if lic:
+            r = cloud_call("get_folders", key=lic["key"])
+            if r.get("ok"):
+                cfg = _load_config()
+                cfg["folders_cache"] = r["folders"]
+                _save_config(cfg)
+                return {"ok": True, "folders": r["folders"]}
+        return {"ok": True, "folders": _load_config().get("folders_cache", []), "cached": True}
+
+    def _upload_one(self, path):
+        """Upload one local exam to the team library (silent). Returns True if it is now shared."""
+        lic = self._license()
+        if not lic or not CLOUD_URL:
+            return False
+        try:
+            with open(path, encoding="utf-8") as f:
+                ex = json.load(f)
+            if ex.get("shared"):
+                return True
+            import base64
+            meta = ex.get("meta") or {}
+            r = cloud_call("upload", key=lic["key"], id=ex.get("cloudId") or _cloud_id(ex),
+                           family=ex.get("family") or _family(ex), vendor=meta.get("vendor", ""),
+                           title=ex.get("title", ""), version=ex.get("version") or meta.get("version") or "",
+                           data=base64.b64encode(json.dumps(ex, ensure_ascii=False).encode("utf-8")).decode())
+            if r.get("ok"):
+                ex["shared"] = True
+                _atomic_write(path, json.dumps(ex, ensure_ascii=False))
+                self._cache.pop(path, None)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def sync_library(self):
+        """Reconcile the local library with the team backend: download allowed exams, upload
+        local-only ones (deduped), replace older versions, drop access that was revoked."""
+        lic = self._license()
+        if not lic or not CLOUD_URL:
+            return {"ok": False, "offline": True}
+        key = lic["key"]
+        chk = cloud_call("check", key=key)
+        if not chk.get("ok"):
+            if chk.get("offline"):
+                return {"ok": False, "offline": True}
+            return {"ok": False, "revoked": True, "error": chk.get("error")}
+        lic["label"] = chk.get("label", lic.get("label", ""))
+        lic["exams"] = chk.get("exams", "*")
+
+        folders = cloud_call("get_folders", key=key)
+        cfg = _load_config()
+        if chk.get("channel"):
+            cfg["channel"] = chk["channel"]
+        if folders.get("ok"):
+            cfg["folders_cache"] = folders["folders"]
+
+        cat = cloud_call("catalog", key=key)
+        if not cat.get("ok"):
+            lic["last_sync"] = time.time(); cfg["license"] = lic; _save_config(cfg)
+            return {"ok": False, "offline": True}
+        cloud = cat["exams"]
+        cloud_by_fam = {}
+        for e in cloud:
+            cloud_by_fam.setdefault(e.get("family") or e["id"], []).append(e)
+
+        import base64
+        downloaded = uploaded = removed = 0
+        errors = []
+
+        # 0. collapse accidental local duplicates of the same exam (e.g. "NSE4" and "NSE4 (2)")
+        by_fam = {}
+        for p, e in self._locals():
+            keep = by_fam.get(e["family"])
+            if keep is None:
+                by_fam[e["family"]] = (p, e)
+                continue
+            # keep the richer copy (more questions, then newer version, then earlier added)
+            kp, ke = keep
+            better = (e["count"], _ver(e["version"]), -e["added"]) > (ke["count"], _ver(ke["version"]), -ke["added"])
+            drop = kp if better else p
+            if better:
+                by_fam[e["family"]] = (p, e)
+            os.remove(drop)
+            self._cache.pop(drop, None)
+            removed += 1
+
+        # 1. download / update allowed exams we don't have (or have older)
+        for fam, entries in cloud_by_fam.items():
+            best = max(entries, key=lambda e: _ver(e.get("version")))
+            locs = [(p, e) for p, e in self._locals() if e["family"] == fam]
+            if locs and max(_ver(e["version"]) for _, e in locs) >= _ver(best.get("version")):
+                continue
+            dl = cloud_call("download", key=key, id=best["id"])
+            if not dl.get("ok"):
+                errors.append(best.get("title", best["id"]))
+                continue
+            try:
+                exj = json.loads(base64.b64decode(dl["data"]))
+            except Exception:
+                errors.append(best["id"]); continue
+            exj["family"] = fam
+            exj["cloudId"] = best["id"]
+            exj["version"] = best.get("version") or (exj.get("meta") or {}).get("version") or ""
+            exj["shared"] = True
+            if locs:
+                keep = locs[0][0]
+                exj["added"] = locs[0][1]["added"] or time.time()
+                for p, _ in locs[1:]:
+                    os.remove(p); self._cache.pop(p, None); removed += 1
+                _atomic_write(keep, json.dumps(exj, ensure_ascii=False)); self._cache.pop(keep, None)
+            else:
+                exj["added"] = time.time()
+                ex_id = self._unique_name(exj.get("title"))
+                _atomic_write(os.path.join(LIB_DIR, f"{ex_id}.json"), json.dumps(exj, ensure_ascii=False))
+            downloaded += 1
+
+        # 2. upload local-only exams; adopt ones already shared by someone else
+        for p, e in self._locals():
+            if e["shared"]:
+                continue
+            cf = cloud_by_fam.get(e["family"])
+            if cf and max(_ver(x.get("version")) for x in cf) >= _ver(e["version"]):
+                try:  # the team already has this (same/newer) — just mark it shared, don't re-upload
+                    with open(p, encoding="utf-8") as f:
+                        exj = json.load(f)
+                    exj["shared"] = True
+                    _atomic_write(p, json.dumps(exj, ensure_ascii=False)); self._cache.pop(p, None)
+                except Exception:
+                    pass
+                continue
+            if self._upload_one(p):
+                uploaded += 1
+                cloud_by_fam.setdefault(e["family"], []).append({"id": e["cloudId"], "version": e["version"], "family": e["family"]})
+
+        # 3. remove exams whose access was revoked / that were deleted centrally (shared copies only)
+        allowed = set(cloud_by_fam)
+        for p, e in self._locals():
+            if e["shared"] and e["family"] not in allowed:
+                os.remove(p); self._cache.pop(p, None); removed += 1
+
+        lic["last_sync"] = time.time()
+        cfg["license"] = lic
+        _save_config(cfg)
+        folder_list = folders.get("folders") if folders.get("ok") else cfg.get("folders_cache", [])
+        return {"ok": True, "downloaded": downloaded, "uploaded": uploaded, "removed": removed,
+                "errors": errors, "scope": lic["exams"], "label": lic["label"], "folders": folder_list}
 
     # ---------- state (stats, sessions, history, settings) ----------
     def load_state(self):
@@ -454,7 +806,7 @@ def _selftest(window, out, scenario=None, hold=0):
     for _ in range(60):
         time.sleep(0.5)
         try:
-            n = window.evaluate_js("document.querySelectorAll('.card, .w').length + '|' + document.title + '|' + JSON.stringify({b: typeof booted !== 'undefined' && booted, e: typeof S !== 'undefined' && S.exams.length, pv: !!window.pywebview, api: window.pywebview ? Object.keys(window.pywebview.api || {}) : null, err: window.__err || null})")
+            n = window.evaluate_js("document.querySelectorAll('.card, .w, .gate-card').length + '|' + document.title + '|' + JSON.stringify({b: typeof booted !== 'undefined' && booted, e: typeof S !== 'undefined' && S.exams.length, pv: !!window.pywebview, api: window.pywebview ? Object.keys(window.pywebview.api || {}) : null, err: window.__err || null})")
             result["last"] = n
             if n and not str(n).startswith("0|"):
                 result = {"ok": True, "cards_title": n}
@@ -512,6 +864,7 @@ def main():
         func = _open
     if getattr(sys, "frozen", False) or "--push" in args:
         threading.Thread(target=_push_listener, args=(window,), daemon=True).start()
+        threading.Thread(target=_library_listener, args=(window,), daemon=True).start()
     webview.start(func, fargs, debug="--debug" in args, private_mode=True)  # no browser cache: always load this build's UI
 
 

@@ -433,3 +433,30 @@ mark { background: rgba(245, 158, 11, .4); color: inherit; border-radius: 3px; }
 #nav { padding-bottom: 30px; }
 body.focus .bottombar { padding-bottom: 24px; }
 body.nav-min #copyright { font-size: 10px; }
+
+/* ---------- library: vendor folders ---------- */
+.crumbs { font-size: .85em; color: var(--muted); margin-bottom: 2px; }
+.crumbs a { color: var(--accent); cursor: pointer; font-weight: 600; }
+.crumbs span { opacity: .6; margin: 0 2px; }
+.vlogo { display: inline-flex; align-items: center; justify-content: center; border-radius: 13px; flex: none; box-shadow: 0 4px 12px rgba(0,0,0,.28); }
+.folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+.folder { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; cursor: pointer; transition: transform .16s, border-color .16s, box-shadow .16s; position: relative; overflow: hidden; box-shadow: var(--shadow); }
+.folder::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--vc, var(--accent)); }
+.folder:hover { transform: translateY(-3px); border-color: var(--vc, var(--accent)); box-shadow: 0 14px 34px rgba(0,0,0,.3); }
+.folder h3 { margin: 0; font-size: 1.1em; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip-s { font-size: .74em; padding: 2px 9px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
+.track { margin-bottom: 22px; }
+.track-h { font-size: 1.05em; margin: 4px 0 12px; display: flex; align-items: baseline; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+
+/* ---------- license gate ---------- */
+.gate { flex: 1; display: flex; align-items: center; justify-content: center; padding: 30px; overflow: auto; }
+.gate-card { width: min(460px, 94vw); background: var(--panel); border: 1px solid var(--line2); border-radius: 22px; padding: 30px 32px; box-shadow: var(--shadow); text-align: center; animation: pop .25s cubic-bezier(.2,.9,.3,1.2); }
+.gate-card .glogo { width: 64px; height: 64px; border-radius: 18px; margin: 0 auto 14px; background: linear-gradient(135deg, var(--accent), #a855f7); display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 22px rgba(var(--accent-rgb),.45); }
+.gate-card .glogo svg { width: 34px; height: 34px; }
+.gate-card h2 { margin: 0 0 6px; font-size: 1.4em; }
+.gate-card .key-in { font-family: "Cascadia Code", Consolas, monospace; font-size: 1.15em; text-align: center; letter-spacing: .06em; text-transform: uppercase; margin: 18px 0 6px; padding: 12px; }
+.gate-msg { min-height: 20px; font-size: .88em; margin: 6px 0; }
+.gate-msg.err { color: var(--bad); }
+.sync-pill { display: inline-flex; align-items: center; gap: 7px; }
+.sync-pill .spin { width: 13px; height: 13px; border: 2px solid var(--line2); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }

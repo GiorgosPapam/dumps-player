@@ -30,6 +30,7 @@ function mockApi() {
     save_state: async st => { ls.setItem('dp_state', JSON.stringify(st)); return true; },
     import_file: async () => ({ ok: false, errors: ['Import needs the desktop app.'] }),
     export_exam: async () => false, rename_exam: async () => true, remove_exam: async () => true, open_data_folder: async () => true,
+    cloud_status: async () => ({ cloud: false, activated: false }), get_folders: async () => ({ ok: true, folders: [] }),
     get_info: async () => ({ version: 'dev', repo: '', frozen: false }), check_update: async () => ({ ok: false, error: 'dev mode' }),
   };
 }
@@ -43,9 +44,13 @@ async function boot() {
   S.state.settings = Object.assign({ theme: 'dark', fs: 16, candidate: '', accent: 'blue', goal: 30, sound: true, confetti: true, navMin: false }, S.state.settings);
   backfillActivity();
   applySettings();
+  S.cloud = API.cloud_status ? await API.cloud_status() : { cloud: false, activated: false };
+  if (S.cloud.activated && S.cloud.label) S.state.settings.candidate = S.cloud.label;  // name comes from the license
+  if (S.cloud.cloud && !S.cloud.activated) { renderLicenseGate(); return; }  // must activate a license first
   await refreshExams();
   renderHome();
   updaterInit();
+  if (S.cloud.cloud && S.cloud.activated) startLibrarySync(true);  // background sync with the team library
 }
 let booted = false;
 const bootOnce = () => { if (!booted) { booted = true; boot(); } };
@@ -87,7 +92,13 @@ $('#btnTheme').onclick = () => { S.state.settings.theme = S.state.settings.theme
 $('#btnFontUp').onclick = () => { S.state.settings.fs = Math.min(24, S.state.settings.fs + 1); applySettings(); persist(); };
 $('#btnFontDown').onclick = () => { S.state.settings.fs = Math.max(12, S.state.settings.fs - 1); applySettings(); persist(); };
 
-async function refreshExams() { S.exams = await API.list_exams(); }
+async function refreshExams() {
+  S.exams = await API.list_exams();
+  // don't wipe known folders with a transiently-empty result
+  if (API.get_folders) { try { const r = await API.get_folders(); if (r && r.ok && r.folders && r.folders.length) S.folders = r.folders; } catch { /* offline: keep what we have */ } }
+  S.folders = S.folders || [];
+  for (const id of Object.keys(S.cache)) if (!S.exams.some(e => e.id === id)) delete S.cache[id];
+}
 async function loadExam(id) {
   if (!S.cache[id]) S.cache[id] = await API.get_exam(id);
   const ex = S.cache[id];
@@ -158,59 +169,104 @@ function toggleMark(examId, n) {
 }
 
 /* ============================================================ LIBRARY */
-function renderLibrary() {
+// Vendor folders (from the License Manager) -> certification tracks -> exam cards.
+function libraryGroups() {
+  const by = new Map();
+  for (const e of S.exams) { const v = vendorOf(e); if (!by.has(v.id)) by.set(v.id, { v, exams: [] }); by.get(v.id).exams.push(e); }
+  return [...by.values()].sort((a, b) => (a.v.id.startsWith('v-') || a.v.id === 'other') - (b.v.id.startsWith('v-') || b.v.id === 'other') || a.v.name.localeCompare(b.v.name));
+}
+function renderLibrary(vendorId, term) {
   enterPage('library'); setTopInfo('');
+  S.libVendor = vendorId || null;
   const sessions = S.state.sessions.filter(s => S.exams.some(e => e.id === s.examId));
+  const groups = libraryGroups();
+  const g = vendorId && groups.find(x => x.v.id === vendorId);
+  if (vendorId && !g) return renderLibrary();
   const v = $('#view');
   v.innerHTML = `<div class="page"><div class="page-in fade-in">
-    <div class="page-head"><div><h1>Exam library</h1><div class="sub">Import exam PDFs (QUESTION / A. B. C. / Answer: layout) or Dumps Player .json files.</div></div>
+    <div class="page-head"><div>
+        <div class="crumbs"><a id="crLib">Exam library</a>${g ? ` <span>›</span> <b>${esc(g.v.name)}</b>` : ''}</div>
+        <h1 class="row" style="gap:14px;align-items:center">${g ? vendorLogo(g.v, 44) : ''}${g ? esc(g.v.name) : 'Exam library'}</h1>
+        <div class="sub">${g ? `${g.exams.length} exam${g.exams.length === 1 ? '' : 's'} · ${g.exams.reduce((a, e) => a + e.count, 0)} questions`
+          : S.cloud?.activated ? `Your shared library${S.cloud.label ? ' · ' + esc(S.cloud.label) : ''}. New exams you add are shared automatically.` : 'Import exam PDFs — they are filed under their vendor automatically.'}</div></div>
       <div class="spacer"></div>
-      <button id="btnData" title="Open the folder with the converted exam files">${ico('folder')} Exams folder</button>
+      <input id="libSearch" placeholder="Search exams…" value="${esc(term || '')}" style="width:210px">
+      <button id="btnData" title="Open the Exams folder">${ico('folder')} Folder</button>
       <button id="btnAdd" class="primary">${ico('plus')} Add exam…</button></div>
     ${sessions.length ? `<div class="banner">${ico('clock')} You have <a id="lnkSess">${sessions.length} saved session${sessions.length > 1 ? 's' : ''}</a> you can resume.</div>` : ''}
-    <div id="cards" class="cards"></div></div></div>`;
+    <div id="libBody"></div></div></div>`;
   $('#btnAdd').onclick = importExam;
   $('#btnData').onclick = () => API.open_data_folder();
+  $('#crLib').onclick = () => renderLibrary();
   if (sessions.length) $('#lnkSess').onclick = showSessions;
-  const cards = $('#cards');
+  let tm; $('#libSearch').oninput = ev => { clearTimeout(tm); tm = setTimeout(() => drawLibBody(groups, g, ev.target.value.trim()), 150); };
+  drawLibBody(groups, g, term || '');
+}
+function drawLibBody(groups, g, term) {
+  const body = $('#libBody'); if (!body) return;
   if (!S.exams.length) {
-    cards.outerHTML = `<div class="empty"><div class="em-ico">📚</div><div class="big">No exams yet</div>Click <b>Add exam…</b> and choose an exam PDF to get started.</div>`;
+    body.innerHTML = S.cloud?.activated
+      ? `<div class="empty"><div class="em-ico">☁️</div><div class="big">Your library is empty</div>No exams are shared with your license yet. Import a PDF with <b>Add exam…</b> and it's shared automatically, or ask your admin for access.</div>`
+      : `<div class="empty"><div class="em-ico">📚</div><div class="big">No exams yet</div>Click <b>Add exam…</b> and choose an exam PDF — it's filed under its vendor automatically.</div>`;
     return;
   }
-  for (const e of S.exams) {
-    const hist = S.state.history.filter(h => h.examId === e.id);
-    const last = hist[hist.length - 1];
-    const best = hist.length ? Math.max(...hist.map(h => h.pct)) : null;
-    const m = mastery(e);
-    const c = document.createElement('div'); c.className = 'card';
-    c.innerHTML = `<div class="c-top">${ringSvg(m.ready, 64, 7, 'var(--accent)', `<b style="font-size:1em">${m.ready}%</b>`)}
-        <div style="flex:1;min-width:0"><h3>${esc(e.title)}</h3><div class="muted small">${esc(e.meta?.name || '')}${e.meta?.version ? ' · v' + esc(e.meta.version) : ''}</div>
-        <div class="muted small">Readiness · ${m.due} due for review</div></div>
-        <button class="icon ghost" data-a="more" title="More">⋯</button></div>
-      ${masteryBar(m)}
-      <div class="stats">
-        <div class="stat"><b>${e.count}</b><span>questions</span></div>
-        <div class="stat"><b>${m.mastered}</b><span>mastered</span></div>
-        <div class="stat"><b>${m.weak}</b><span>need work</span></div>
-        <div class="stat"><b>${hist.length}</b><span>attempts</span></div>
-        <div class="stat"><b>${last ? last.pct + '%' : '–'}</b><span>last score</span></div>
-        <div class="stat"><b>${best !== null ? best + '%' : '–'}</b><span>best score</span></div>
-      </div>
-      <div class="actions">
-        <button class="primary" data-a="start">${ico('play')} Start…</button>
-        <button data-a="quick" title="10 random questions in training mode">${ico('zap')} Quick 10</button>
-        <button data-a="flash">${ico('cards')} Flashcards</button>
-        <button data-a="study">${ico('book')} Study</button>
-        <button data-a="hist">${ico('chart')} History</button>
-      </div>`;
-    c.querySelector('[data-a=start]').onclick = () => openStartDialog(e.id);
-    c.querySelector('[data-a=quick]').onclick = () => quickQuiz(e.id);
-    c.querySelector('[data-a=flash]').onclick = () => renderFlash(e.id);
-    c.querySelector('[data-a=study]').onclick = () => renderStudy(e.id);
-    c.querySelector('[data-a=hist]').onclick = () => renderHistory(e.id);
-    c.querySelector('[data-a=more]').onclick = () => examMenu(e);
-    cards.appendChild(c);
+  const t = term.toLowerCase();
+  const match = e => !t || [e.title, e.meta?.code, e.meta?.name, e.meta?.vendor, trackOf(e)].join(' ').toLowerCase().includes(t);
+  if (!g && !t) {
+    body.innerHTML = `<div class="folders">${groups.map(({ v, exams }) => {
+      const tracks = [...new Set(exams.map(trackOf))];
+      const ready = Math.round(exams.reduce((a, e) => a + mastery(e).ready, 0) / exams.length);
+      const due = exams.reduce((a, e) => a + mastery(e).due, 0);
+      return `<div class="folder" data-v="${esc(v.id)}" style="--vc:${v.color}">
+        <div class="row" style="gap:14px;flex-wrap:nowrap">${vendorLogo(v, 50)}<div style="min-width:0"><h3>${esc(v.name)}</h3>
+          <div class="muted small">${exams.length} exam${exams.length === 1 ? '' : 's'} · ${exams.reduce((a, e) => a + e.count, 0)} questions${due ? ` · ${due} due` : ''}</div></div></div>
+        <div class="chips">${tracks.slice(0, 6).map(x => `<span class="chip-s">${esc(x)}</span>`).join('')}${tracks.length > 6 ? `<span class="chip-s">+${tracks.length - 6}</span>` : ''}</div>
+        <div class="row small muted" style="gap:8px">Readiness <div class="mini-bar" style="flex:1"><div style="width:${ready}%"></div></div><b style="color:var(--text)">${ready}%</b></div></div>`;
+    }).join('')}</div>`;
+    body.querySelectorAll('[data-v]').forEach(f => f.onclick = () => renderLibrary(f.dataset.v));
+    return;
   }
+  const list = (g ? g.exams : S.exams).filter(match);
+  if (!list.length) { body.innerHTML = '<div class="empty"><div class="big">No matching exams</div></div>'; return; }
+  const tracks = new Map();
+  for (const e of list) { const k = (g ? '' : vendorOf(e).name + ' · ') + trackOf(e); if (!tracks.has(k)) tracks.set(k, []); tracks.get(k).push(e); }
+  body.innerHTML = [...tracks.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })).map(([k, ex]) =>
+    `<div class="track"><h2 class="track-h">${esc(k)} <span class="muted small">${ex.length} exam${ex.length === 1 ? '' : 's'}</span></h2><div class="cards" data-track="${esc(k)}"></div></div>`).join('');
+  for (const [k, ex] of tracks) { const box = body.querySelector(`[data-track="${CSS.escape(k)}"]`); ex.forEach(e => box.appendChild(examCard(e))); }
+}
+function examCard(e) {
+  const hist = S.state.history.filter(h => h.examId === e.id);
+  const last = hist[hist.length - 1];
+  const best = hist.length ? Math.max(...hist.map(h => h.pct)) : null;
+  const m = mastery(e);
+  const c = document.createElement('div'); c.className = 'card';
+  c.innerHTML = `<div class="c-top">${ringSvg(m.ready, 64, 7, 'var(--accent)', `<b style="font-size:1em">${m.ready}%</b>`)}
+      <div style="flex:1;min-width:0"><h3>${esc(e.title)}</h3><div class="muted small">${esc(e.meta?.name || '')}${e.meta?.version ? ' · v' + esc(e.meta.version) : ''}</div>
+      <div class="muted small">${e.shared ? `${ico('cloud')} shared · ` : ''}${m.due} due for review</div></div>
+      <button class="icon ghost" data-a="more" title="More">⋯</button></div>
+    ${masteryBar(m)}
+    <div class="stats">
+      <div class="stat"><b>${e.count}</b><span>questions</span></div>
+      <div class="stat"><b>${m.mastered}</b><span>mastered</span></div>
+      <div class="stat"><b>${m.weak}</b><span>need work</span></div>
+      <div class="stat"><b>${hist.length}</b><span>attempts</span></div>
+      <div class="stat"><b>${last ? last.pct + '%' : '–'}</b><span>last score</span></div>
+      <div class="stat"><b>${best !== null ? best + '%' : '–'}</b><span>best score</span></div>
+    </div>
+    <div class="actions">
+      <button class="primary" data-a="start">${ico('play')} Start…</button>
+      <button data-a="quick" title="10 random questions in training mode">${ico('zap')} Quick 10</button>
+      <button data-a="flash">${ico('cards')} Flashcards</button>
+      <button data-a="study">${ico('book')} Study</button>
+      <button data-a="hist">${ico('chart')} History</button>
+    </div>`;
+  c.querySelector('[data-a=start]').onclick = () => openStartDialog(e.id);
+  c.querySelector('[data-a=quick]').onclick = () => quickQuiz(e.id);
+  c.querySelector('[data-a=flash]').onclick = () => renderFlash(e.id);
+  c.querySelector('[data-a=study]').onclick = () => renderStudy(e.id);
+  c.querySelector('[data-a=hist]').onclick = () => renderHistory(e.id);
+  c.querySelector('[data-a=more]').onclick = () => examMenu(e);
+  return c;
 }
 
 function examMenu(e) {
@@ -221,7 +277,7 @@ function examMenu(e) {
       <button id="mRst">Reset statistics</button><button id="mDel" class="danger">Remove from library</button>
     </div><div class="modal-actions"><button id="mClose">Close</button></div>`, m => {
     $('#mClose', m).onclick = closeModal;
-    $('#mRen', m).onclick = async () => { const t = await prompt2('Rename exam', 'Title', e.title); if (t) { await API.rename_exam(e.id, t); delete S.cache[e.id]; await refreshExams(); renderLibrary(); } };
+    $('#mRen', m).onclick = async () => { const t = await prompt2('Rename exam', 'Title', e.title); if (t) { await API.rename_exam(e.id, t); delete S.cache[e.id]; await refreshExams(); renderLibrary(S.libVendor); } };
     $('#mExp', m).onclick = async () => { closeModal(); if (await API.export_exam(e.id)) toast('Exported'); };
     $('#mRst', m).onclick = async () => {
       if (await ask('Reset statistics', 'Clear answer statistics, marks and history for this exam?', [{ label: 'Cancel', value: false }, { label: 'Reset', value: true, cls: 'primary' }])) {

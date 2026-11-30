@@ -30,7 +30,11 @@ $exe = Join-Path $dist 'DumpsPlayer.exe'
 
 # 3. commit, tag, push
 git add -A
-git commit -q -m "Release v$Version"   # may be empty if nothing changed besides the build
+git commit -q -m @"
+Release v$Version
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+"@   # may be empty if nothing changed besides the build
 git tag "v$Version"
 if ($LASTEXITCODE -ne 0) { throw "Tag v$Version already exists" }
 git push -q origin HEAD --tags
