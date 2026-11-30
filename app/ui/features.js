@@ -941,9 +941,20 @@ async function startLibrarySync(background) {
   } else if (r.ok && S.view === 'library') {
     renderLibrary(S.libVendor);
   }
-  // keep in sync: every few minutes, and when the window regains focus
-  if (!SYNC.timer) SYNC.timer = setInterval(() => startLibrarySync(true), 60e3);  // fallback poll; push makes it instant
+  // keep in sync: a cheap "did anything change?" poll every 15s, plus on window focus and on push
+  if (!SYNC.timer) SYNC.timer = setInterval(pollLibrary, 15e3);
   if (!SYNC.focusHooked) { SYNC.focusHooked = true; window.addEventListener('focus', () => { if (S.cloud?.activated) startLibrarySync(true); }); }
+}
+// One lightweight call; only runs a full sync when the allowed-exam set actually changed.
+async function pollLibrary() {
+  if (SYNC.busy || !API.poll_changes || !S.cloud?.activated) return;
+  let r;
+  try { r = await API.poll_changes(); } catch { return; }
+  if (!r) return;
+  if (r.revoked) { await API.sign_out?.(); S.cloud = { cloud: true, activated: false }; renderLicenseGate('Your license was turned off. Contact your admin.'); return; }
+  if (!r.ok) return;                      // offline: keep what we have
+  if (SYNC.lastSig === undefined) { SYNC.lastSig = r.sig; return; }  // baseline (boot already synced)
+  if (r.sig !== SYNC.lastSig) { SYNC.lastSig = r.sig; startLibrarySync(true); }
 }
 function syncIndicator(text) {
   let el = $('#syncInd');

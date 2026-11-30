@@ -537,6 +537,18 @@ class Api:
             pass
         return False
 
+    def poll_changes(self):
+        """Cheap check used by the frequent poll: one call, returns a signature of the allowed
+        exams so the UI only runs a full sync when something actually changed."""
+        lic = self._license()
+        if not lic or not CLOUD_URL:
+            return {"ok": False, "offline": True}
+        r = cloud_call("catalog", key=lic["key"])
+        if not r.get("ok"):
+            return {"ok": False, "offline": r.get("offline"), "revoked": not r.get("offline")}
+        sig = "|".join(sorted(f"{e['id']}:{e.get('version', '')}" for e in r.get("exams", [])))
+        return {"ok": True, "sig": sig}
+
     def sync_library(self):
         """Reconcile the local library with the team backend: download allowed exams, upload
         local-only ones (deduped), replace older versions, drop access that was revoked."""
