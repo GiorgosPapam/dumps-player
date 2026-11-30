@@ -945,7 +945,8 @@ async function startLibrarySync(background) {
   if (!SYNC.timer) SYNC.timer = setInterval(pollLibrary, 15e3);
   if (!SYNC.focusHooked) { SYNC.focusHooked = true; window.addEventListener('focus', () => { if (S.cloud?.activated) startLibrarySync(true); }); }
 }
-// One lightweight call; only runs a full sync when the allowed-exam set actually changed.
+// One lightweight call. Compares the library to what's actually on this PC, so it syncs both
+// when something new appears AND when a past download was missed (self-healing).
 async function pollLibrary() {
   if (SYNC.busy || !API.poll_changes || !S.cloud?.activated) return;
   let r;
@@ -953,8 +954,8 @@ async function pollLibrary() {
   if (!r) return;
   if (r.revoked) { await API.sign_out?.(); S.cloud = { cloud: true, activated: false }; renderLicenseGate('Your license was turned off. Contact your admin.'); return; }
   if (!r.ok) return;                      // offline: keep what we have
-  if (SYNC.lastSig === undefined) { SYNC.lastSig = r.sig; return; }  // baseline (boot already synced)
-  if (r.sig !== SYNC.lastSig) { SYNC.lastSig = r.sig; startLibrarySync(true); }
+  const localSig = S.exams.map(e => `${e.cloudId || e.meta?.code || e.id}:${e.version || e.meta?.version || ''}`).sort().join('|');
+  if (r.sig !== localSig) startLibrarySync(true);   // library and local disagree -> full sync (downloads what's missing)
 }
 function syncIndicator(text) {
   let el = $('#syncInd');
