@@ -273,6 +273,20 @@ def cloud_call(action, key=None, timeout=60, **payload):
         return {"ok": False, "error": str(e), "offline": True}
 
 
+def _ping_channel(kind):
+    """Tell other PCs something changed, by posting to the team's notify channel directly.
+    We do this from the app (not the Apps Script backend) because many Google Workspace accounts
+    block the script from making outbound calls, while the apps can reach the channel fine."""
+    ch = _load_config().get("channel")
+    if not ch:
+        return
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            f"https://ntfy.sh/{ch}", data=str(kind).encode(), headers={"User-Agent": "DumpsPlayer"}), timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _cloud_id(ex):
     """Stable library id for an exam: its official code, so the same exam from any PC is one entry."""
     meta = ex.get("meta") or {}
@@ -532,6 +546,7 @@ class Api:
                 ex["shared"] = True
                 _atomic_write(path, json.dumps(ex, ensure_ascii=False))
                 self._cache.pop(path, None)
+                _ping_channel("exam")  # tell other PCs instantly (not just on their 15s poll)
                 return True
         except Exception:
             pass
