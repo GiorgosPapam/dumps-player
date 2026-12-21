@@ -415,7 +415,12 @@ class Api:
             except Exception:
                 pass
 
-    def _upload_exam(self, ex):
+    # base64 bytes per POST when streaming a big exam. Exams embed images, so a 1000-question
+    # dump can be tens of MB — far more than one Apps Script POST will accept before the socket
+    # write times out. Anything above this is uploaded in ~3 MB pieces and reassembled server-side.
+    UPLOAD_CHUNK = 3_000_000
+
+    def _upload_exam(self, ex, progress=None):
         """Add a parsed exam to the shared library (with its question list), then ping other PCs."""
         lic = self._license()
         if not (CLOUD_URL and lic):
@@ -424,14 +429,39 @@ class Api:
         meta = ex.get("meta") or {}
         nums = [q["n"] for q in ex.get("questions", [])]
         ex = dict(ex, cloudId=_cloud_id(ex), family=_family(ex), version=meta.get("version") or "", shared=True)
-        r = cloud_call("upload", key=lic["key"], id=ex["cloudId"], family=ex["family"], vendor=meta.get("vendor", ""),
-                       title=ex.get("title", ""), version=ex["version"], count=len(nums), numbers=nums,
-                       data=base64.b64encode(json.dumps(ex, ensure_ascii=False).encode()).decode(), timeout=180)
+        b64 = base64.b64encode(json.dumps(ex, ensure_ascii=False).encode()).decode()
+        meta_fields = dict(key=lic["key"], id=ex["cloudId"], family=ex["family"], vendor=meta.get("vendor", ""),
+                           title=ex.get("title", ""), version=ex["version"], count=len(nums), numbers=nums)
+        if len(b64) <= self.UPLOAD_CHUNK:
+            r = cloud_call("upload", data=b64, timeout=180, **meta_fields)
+        else:
+            r = self._upload_chunked(b64, meta_fields, progress)
         if r.get("ok"):
             try: _atomic_write(self._cache_path(ex["cloudId"], ex["version"]), json.dumps(ex, ensure_ascii=False))
             except OSError: pass
             _ping_channel("exam")
         return r
+
+    def _upload_chunked(self, b64, meta_fields, progress=None):
+        """Stream a large exam to the backend in ~3 MB pieces, then commit so it's reassembled."""
+        import uuid
+        uid = uuid.uuid4().hex
+        chunks = [b64[i:i + self.UPLOAD_CHUNK] for i in range(0, len(b64), self.UPLOAD_CHUNK)]
+        n = len(chunks)
+        for seq, piece in enumerate(chunks):
+            err = None
+            for _ in range(3):  # a single flaky piece shouldn't sink the whole upload
+                if progress:
+                    progress(seq, n, f"Uploading part {seq + 1} of {n}")
+                r = cloud_call("upload_part", key=meta_fields["key"], uid=uid, seq=seq, chunk=piece, timeout=120)
+                if r.get("ok"):
+                    break
+                err = r.get("error")
+            else:
+                return {"ok": False, "error": f"Upload failed on part {seq + 1} of {n}: {err or 'unknown error'}"}
+        if progress:
+            progress(n, n, "Finalizing upload")
+        return cloud_call("upload_commit", uid=uid, parts=n, timeout=180, **meta_fields)
 
     def import_file(self, path=None):
         if not path:
@@ -464,7 +494,7 @@ class Api:
                     raise ValueError("No questions found. The PDF must use 'QUESTION n / A. / Answer:' layout.")
                 step(1, 1, "Uploading to the shared library")
                 if CLOUD_URL and self._license():
-                    r = self._upload_exam(ex)
+                    r = self._upload_exam(ex, progress=step)
                     if not r.get("ok"):
                         raise ValueError(r.get("error") or "Could not add this exam to the shared library")
                     replaced = r.get("replaced")

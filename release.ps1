@@ -22,9 +22,10 @@ $vf = 'app\version.py'
 $utf8 = New-Object System.Text.UTF8Encoding($false)   # no BOM
 [IO.File]::WriteAllText((Resolve-Path $vf), ((Get-Content $vf -Raw) -replace 'VERSION = "[^"]*"', "VERSION = `"$Version`""), $utf8)
 
-# 2. build
+# 2. build  (use the real interpreter; bare "python" can resolve to the Windows Store stub)
 $dist = Join-Path $env:TEMP 'DumpsPlayerRelease'
-python -m PyInstaller --noconfirm --clean --log-level WARN --workpath (Join-Path $env:TEMP 'DumpsPlayerBuild') --distpath $dist DumpsPlayer.spec
+$pyArgs = @('-m','PyInstaller','--noconfirm','--clean','--log-level','WARN','--workpath',(Join-Path $env:TEMP 'DumpsPlayerBuild'),'--distpath',$dist,'DumpsPlayer.spec')
+if (Get-Command py -ErrorAction SilentlyContinue) { & py -3 @pyArgs } else { & python @pyArgs }
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 $exe = Join-Path $dist 'DumpsPlayer.exe'
 
