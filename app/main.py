@@ -36,6 +36,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 # source of truth, so there is no visible "Exams" folder next to the exe when a backend is configured.
 CACHE_DIR = os.path.join(DATA_DIR, "cache")
 os.makedirs(CACHE_DIR, exist_ok=True)
+CATALOG_FILE = os.path.join(DATA_DIR, "catalog.json")  # the library list as last seen, so the app opens at once
 if not CLOUD_URL:  # standalone build: keep a local Exams folder next to the exe
     try:
         os.makedirs(LIB_DIR, exist_ok=True)
@@ -330,7 +331,8 @@ class Api:
             return self._cached_index()
         r = cloud_call("catalog", key=lic["key"])
         if not r.get("ok"):
-            return self._cached_index()   # offline: show whatever is already cached locally
+            # offline or busy: the list as last seen, not only the exams already opened on this PC
+            return (self._saved_catalog(lic["key"]) if r.get("offline") else None) or self._cached_index()
         out = []
         for e in r.get("exams", []):
             nums = e.get("numbers") or []
@@ -341,7 +343,26 @@ class Api:
                 "family": e.get("family", ""), "cloudId": e["id"], "version": e.get("version", ""), "shared": True,
             })
         out.sort(key=lambda e: e["title"])
+        try:
+            _atomic_write(CATALOG_FILE, json.dumps({"key": lic["key"], "exams": out}, ensure_ascii=False))
+        except OSError:
+            pass
         return out
+
+    def _saved_catalog(self, key):
+        """The library list saved by the last successful read with this license, or None."""
+        try:
+            with open(CATALOG_FILE, encoding="utf-8") as f:
+                saved = json.load(f)
+            return saved["exams"] if saved.get("key") == key else None
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def start_library(self):
+        """What to show while the app starts, without waiting for the backend (it can take many seconds)."""
+        lic = self._license()
+        exams = self._saved_catalog(lic["key"]) if CLOUD_URL and lic else None
+        return {"exams": exams, "folders": _load_config().get("folders_cache") or []}
 
     def _cached_index(self):
         """Fallback library from the local cache (standalone build, or offline)."""

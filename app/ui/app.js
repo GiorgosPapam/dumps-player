@@ -47,7 +47,9 @@ async function boot() {
   S.cloud = API.cloud_status ? await API.cloud_status() : { cloud: false, activated: false };
   if (S.cloud.activated && S.cloud.label) S.state.settings.candidate = S.cloud.label;  // name comes from the license
   if (S.cloud.cloud && !S.cloud.activated) { renderLicenseGate(); return; }  // must activate a license first
-  await refreshExams();
+  const quick = API.start_library ? await API.start_library() : null;  // last known library: no waiting for the server
+  if (quick?.exams?.length) { S.exams = quick.exams; S.folders = quick.folders || []; }
+  else await refreshExams();
   renderHome();
   updaterInit();
   if (S.cloud.cloud && S.cloud.activated) startLibrarySync(true);  // background sync with the team library
@@ -92,10 +94,10 @@ $('#btnTheme').onclick = () => { S.state.settings.theme = S.state.settings.theme
 $('#btnFontUp').onclick = () => { S.state.settings.fs = Math.min(24, S.state.settings.fs + 1); applySettings(); persist(); };
 $('#btnFontDown').onclick = () => { S.state.settings.fs = Math.max(12, S.state.settings.fs - 1); applySettings(); persist(); };
 
-async function refreshExams() {
+async function refreshExams(skipFolders) {
   S.exams = await API.list_exams();
   // don't wipe known folders with a transiently-empty result
-  if (API.get_folders) { try { const r = await API.get_folders(); if (r && r.ok && r.folders && r.folders.length) S.folders = r.folders; } catch { /* offline: keep what we have */ } }
+  if (API.get_folders && !skipFolders) { try { const r = await API.get_folders(); if (r && r.ok && r.folders && r.folders.length) S.folders = r.folders; } catch { /* offline: keep what we have */ } }
   S.folders = S.folders || [];
   for (const id of Object.keys(S.cache)) if (!S.exams.some(e => e.id === id)) delete S.cache[id];
 }

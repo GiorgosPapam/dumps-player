@@ -950,7 +950,7 @@ async function startLibrarySync(background) {
   if (r.ok) {
     // the library is a live view of the Drive: always re-fetch the catalog, but re-draw only a real change
     const before = S.exams.map(e => `${e.id}:${e.version}`).sort().join('|');
-    await refreshExams();
+    await refreshExams(true);   // the sync already brought the folders
     const after = S.exams.map(e => `${e.id}:${e.version}`).sort().join('|');
     if (librarySig() !== shown && ['home', 'library', 'review', 'stats'].includes(S.view)) redrawQuietly();
     if (before && after !== before) toast('Your library was updated', 2600);
