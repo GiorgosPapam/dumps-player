@@ -386,7 +386,7 @@ class Api:
                 pass
         lic = self._license()
         if CLOUD_URL and lic:
-            r = cloud_call("download", key=lic["key"], id=exam_id, timeout=180)
+            r = self._download_exam(lic["key"], exam_id)
             if r.get("ok"):
                 import base64
                 ex = json.loads(base64.b64decode(r["data"]))
@@ -408,16 +408,47 @@ class Api:
                     return json.load(f)
         raise FileNotFoundError(exam_id)
 
-    def _progress(self, info):
+    def _download_exam(self, key, exam_id):
+        """The exam's base64 data. Big exams are kept in pieces on the Drive, so they are fetched one by one."""
+        r = cloud_call("download", key=key, id=exam_id, multi=True, timeout=180)
+        if not r.get("ok") or not r.get("parts"):
+            return r
+        n, pieces = r["parts"], []
+        for seq in range(n):
+            self._js("onDownloadProgress", {"id": exam_id, "done": seq, "total": n})
+            p = self._call_retry("download_part", key=key, id=exam_id, rev=r["rev"], seq=seq, timeout=120)
+            if not p.get("ok"):
+                return {"ok": False, "error": f"Download failed on part {seq + 1} of {n}: {p.get('error') or 'unknown error'}"}
+            pieces.append(p["data"])
+        return {"ok": True, "data": "".join(pieces)}
+
+    @staticmethod
+    def _call_retry(action, **kw):
+        """A cloud call that is safe to repeat: one flaky request shouldn't sink a whole exam."""
+        r = {}
+        for attempt in range(3):
+            if attempt:
+                time.sleep(2 * attempt)
+            r = cloud_call(action, **kw)
+            if r.get("ok"):
+                return r
+            if str(r.get("error", "")).startswith("Unknown action"):  # retrying can't help
+                return dict(r, error="the library server is out of date. Its administrator needs to deploy the latest Code.gs.")
+        return r
+
+    def _js(self, handler, info):
         if self._window:
             try:
-                self._window.evaluate_js(f"window.onImportProgress && window.onImportProgress({json.dumps(info)})")
+                self._window.evaluate_js(f"window.{handler} && window.{handler}({json.dumps(info)})")
             except Exception:
                 pass
 
+    def _progress(self, info):
+        self._js("onImportProgress", info)
+
     # base64 bytes per POST when streaming a big exam. Exams embed images, so a 1000-question
     # dump can be tens of MB — far more than one Apps Script POST will accept before the socket
-    # write times out. Anything above this is uploaded in ~3 MB pieces and reassembled server-side.
+    # write times out. Anything above this is uploaded, stored and downloaded in ~3 MB pieces.
     UPLOAD_CHUNK = 3_000_000
 
     def _upload_exam(self, ex, progress=None):
@@ -443,25 +474,21 @@ class Api:
         return r
 
     def _upload_chunked(self, b64, meta_fields, progress=None):
-        """Stream a large exam to the backend in ~3 MB pieces, then commit so it's reassembled."""
+        """Stream a large exam to the backend in ~3 MB pieces, then commit so it's recorded."""
         import uuid
         uid = uuid.uuid4().hex
         chunks = [b64[i:i + self.UPLOAD_CHUNK] for i in range(0, len(b64), self.UPLOAD_CHUNK)]
-        n = len(chunks)
+        n, files = len(chunks), []
         for seq, piece in enumerate(chunks):
-            err = None
-            for _ in range(3):  # a single flaky piece shouldn't sink the whole upload
-                if progress:
-                    progress(seq, n, f"Uploading part {seq + 1} of {n}")
-                r = cloud_call("upload_part", key=meta_fields["key"], uid=uid, seq=seq, chunk=piece, timeout=120)
-                if r.get("ok"):
-                    break
-                err = r.get("error")
-            else:
-                return {"ok": False, "error": f"Upload failed on part {seq + 1} of {n}: {err or 'unknown error'}"}
+            if progress:
+                progress(seq, n, f"Uploading part {seq + 1} of {n}")
+            r = self._call_retry("upload_part", key=meta_fields["key"], uid=uid, seq=seq, chunk=piece, timeout=120)
+            if not r.get("ok"):
+                return {"ok": False, "error": f"Upload failed on part {seq + 1} of {n}: {r.get('error') or 'unknown error'}"}
+            files.append(r.get("file"))
         if progress:
             progress(n, n, "Finalizing upload")
-        return cloud_call("upload_commit", uid=uid, parts=n, timeout=180, **meta_fields)
+        return self._call_retry("upload_commit", uid=uid, parts=n, files=files, timeout=300, **meta_fields)
 
     def import_file(self, path=None):
         if not path:

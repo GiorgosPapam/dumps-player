@@ -102,8 +102,9 @@ async function refreshExams() {
 async function loadExam(id) {
   if (!S.cache[id]) {
     const meta = S.exams.find(e => e.id === id) || {};
-    if (meta.shared) toast(`${ico('cloud')} Loading ${esc(meta.title || 'exam')}…`, 8000);
-    S.cache[id] = await API.get_exam(id, meta.version || '');
+    if (meta.shared) toast(`Loading ${meta.title || 'exam'}…`, 8000);
+    try { S.cache[id] = await API.get_exam(id, meta.version || ''); }
+    catch (err) { toast(String(err.message || err), 8000); throw err; }
     if (meta.shared) { const t = $('#toast'); if (t) t.classList.add('hidden'); }
   }
   const ex = S.cache[id];
@@ -303,6 +304,11 @@ function examMenu(e) {
   });
 }
 
+// Big exams come down in parts the first time they are opened on a PC.
+window.onDownloadProgress = info => {
+  const e = S.exams.find(x => x.id === info.id);
+  toast(`Loading ${e ? e.title : 'exam'}… part ${info.done + 1} of ${info.total}`, 120000);
+};
 let impStart = 0;
 window.onImportProgress = info => {
   const bar = $('#impBar'); if (!bar) return;

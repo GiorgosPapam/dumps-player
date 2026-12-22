@@ -922,6 +922,18 @@ function renderLicenseGate(err) {
 let SYNC = { busy: false, timer: null, focusHooked: false, liveT: null };
 // Live push from the team backend (exam uploaded, access changed, license revoked): sync at once.
 window.onLibraryEvent = () => { clearTimeout(SYNC.liveT); SYNC.liveT = setTimeout(() => { if (S.cloud?.activated) startLibrarySync(true); }, 400); };
+// What the library pages show. The background sync redraws only when this changes.
+const librarySig = () => JSON.stringify([S.exams.map(e => [e.id, e.version, e.title, e.count, e.meta?.vendor].join(':')).sort(), S.folders || [], S.cloud?.label || '']);
+// Redraw the open page in place: same vendor, search text, cursor and scroll position, and no fade-in.
+function redrawQuietly() {
+  const v = $('#view'), old = $('#libSearch'), scrolled = [v, v.querySelector('.page'), document.scrollingElement].map(x => x ? x.scrollTop : 0);
+  const typing = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
+  if (S.view === 'library') renderLibrary(S.libVendor, old ? old.value : ''); else navigate(S.view);
+  v.querySelectorAll('.fade-in').forEach(x => x.classList.remove('fade-in'));
+  [v, v.querySelector('.page'), document.scrollingElement].forEach((x, i) => { if (x) x.scrollTop = scrolled[i]; });
+  const box = $('#libSearch');
+  if (typing && box) { box.focus(); box.setSelectionRange(...typing); }
+}
 async function startLibrarySync(background) {
   if (!API.sync_library || SYNC.busy) return;
   SYNC.busy = true;
@@ -932,15 +944,16 @@ async function startLibrarySync(background) {
   syncIndicator('');
   if (!r) return;
   if (r.revoked) { await API.sign_out?.(); S.cloud = { cloud: true, activated: false }; renderLicenseGate('Your license was turned off. Contact your admin.'); return; }
+  const shown = librarySig();
   if (r.ok && r.folders && r.folders.length) S.folders = r.folders;  // authoritative folder list from the sync
   if (r.ok && r.label && r.label !== S.state.settings.candidate) { S.state.settings.candidate = r.label; if (S.cloud) S.cloud.label = r.label; persist(); }
   if (r.ok) {
-    // the library is a live view of the Drive, so always re-fetch the catalog and re-draw
+    // the library is a live view of the Drive: always re-fetch the catalog, but re-draw only a real change
     const before = S.exams.map(e => `${e.id}:${e.version}`).sort().join('|');
     await refreshExams();
     const after = S.exams.map(e => `${e.id}:${e.version}`).sort().join('|');
-    if (['home', 'library', 'review', 'stats'].includes(S.view)) navigate(S.view);
-    if (before && after !== before) toast(`${ico('cloud')} Your library was updated`, 2600);
+    if (librarySig() !== shown && ['home', 'library', 'review', 'stats'].includes(S.view)) redrawQuietly();
+    if (before && after !== before) toast('Your library was updated', 2600);
   }
   // keep in sync: a cheap "did anything change?" poll every 15s, plus on window focus and on push
   if (!SYNC.timer) SYNC.timer = setInterval(pollLibrary, 15e3);
